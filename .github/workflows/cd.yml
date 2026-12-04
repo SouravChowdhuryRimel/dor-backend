@@ -54,6 +54,7 @@ jobs:
     outputs:
       image_tag: ${{ steps.meta.outputs.tags }}
       version: ${{ steps.meta.outputs.version }}
+      image_digest: ${{ steps.build.outputs.digest }}
 
     steps:
       - name: Checkout Code
@@ -81,6 +82,7 @@ jobs:
             type=ref,event=branch
 
       - name: Build and Push Docker Image
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -126,17 +128,19 @@ jobs:
             # Authenticate with GHCR
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-            # Pull latest production Docker image
+            # Use this workflow run's image for migration and rollout.
             IMAGE_LOWER=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-            echo "📥 Pulling latest image: $IMAGE_LOWER:latest..."
-            docker pull $IMAGE_LOWER:latest
-
-            # Export current image tag for compose
-            export BACKEND_IMAGE="$IMAGE_LOWER:latest"
+            export BACKEND_IMAGE="$IMAGE_LOWER@${{ needs.build-and-push.outputs.image_digest }}"
+            echo "📥 Pulling image: $BACKEND_IMAGE..."
+            docker pull "$BACKEND_IMAGE"
 
             # Execute database migrations
             echo "🔄 Running Prisma database migrations..."
-            docker compose -f docker-compose.prod.yml run --rm --no-deps backend npx prisma migrate deploy || echo "Migration step completed."
+            docker compose -f docker-compose.prod.yml up -d --no-recreate --wait postgres
+            if ! docker compose -f docker-compose.prod.yml run --rm --no-deps backend ./node_modules/.bin/prisma migrate deploy; then
+              echo "❌ Database migration failed. Deployment stopped."
+              exit 1
+            fi
 
             # Restart containers gracefully
             echo "⚡ Restarting application containers..."
@@ -163,8 +167,9 @@ jobs:
             done
 
             if [ $UNTIL_HEALTHY -eq 0 ]; then
-              echo "⚠️ Warning: Healthcheck did not return HTTP 200. Showing container logs:"
+              echo "❌ Health check failed. Showing container logs:"
               docker compose -f docker-compose.prod.yml logs --tail=50 backend
+              exit 1
             fi
 
             # Clean up old unused images

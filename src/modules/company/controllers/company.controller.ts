@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Post,
@@ -22,6 +23,8 @@ import {
   ApiConsumes,
   ApiBody,
 } from '@nestjs/swagger';
+import { ApproveCompanyDto } from '../dto/approve-company.dto';
+import { CompanyKeywordsDto } from '../dto/company-keywords.dto';
 import { CreateCompanyDto } from '../dto/create-company.dto';
 import { UpdateCompanyDto } from '../dto/update-company.dto';
 import { GetCompaniesQueryDto } from '../dto/get-companies-query.dto';
@@ -197,9 +200,13 @@ export class CompanyController {
     summary:
       'Approve a company registration and assign it to the approver (ADMIN and SUPER_ADMIN only)',
   })
-  approve(@Param('id') id: string, @Req() req: any) {
+  approve(
+    @Param('id') id: string,
+    @Body() body: ApproveCompanyDto,
+    @Req() req: any,
+  ) {
     const adminId = req.user['sub'];
-    return this.companyService.approve(id, adminId, req.user);
+    return this.companyService.approve(id, adminId, req.user, body);
   }
 
   @Get()
@@ -212,10 +219,12 @@ export class CompanyController {
 
   @Get(':id')
   @ApiBearerAuth()
-  @UseGuards(AccessTokenGuard)
+  @UseGuards(OptionalAccessTokenGuard)
   @ApiOperation({ summary: 'Get a company by ID' })
-  findOne(@Param('id') id: string) {
-    return this.companyService.findOne(id);
+  findOne(@Param('id') id: string, @Req() req: any) {
+    return req.user
+      ? this.companyService.findOne(id)
+      : this.companyService.findPublicProfile(id);
   }
 
   @Patch(':id')
@@ -339,56 +348,26 @@ export class CompanyController {
   @ApiOperation({
     summary: 'Add, remove, or replace keywords/services for a company/seller',
   })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        keywords: {
-          type: 'array',
-          items: { type: 'string' },
-          example: ['ইলেকট্রনিক', 'কম্পিউটার', 'মোবাইল'],
-          description: 'Full list of keywords to replace existing ones',
-        },
-        addKeywords: {
-          type: 'array',
-          items: { type: 'string' },
-          example: ['ট্যাবলেট'],
-          description: 'Keywords to add to existing ones',
-        },
-        removeKeywords: {
-          type: 'array',
-          items: { type: 'string' },
-          example: ['মোবাইল'],
-          description: 'Keywords to remove',
-        },
-      },
-    },
-  })
   updateKeywords(
     @Param('id') id: string,
-    @Body()
-    body: {
-      keywords?: string[];
-      addKeywords?: string[];
-      removeKeywords?: string[];
-    },
+    @Body() body: CompanyKeywordsDto,
     @Req() req: any,
   ) {
-    if (body.addKeywords && body.addKeywords.length > 0) {
+    const operations = [body?.keywords, body?.addKeywords, body?.removeKeywords];
+    if (operations.filter((value) => value !== undefined).length !== 1) {
+      throw new BadRequestException('Provide exactly one keyword operation.');
+    }
+    if (body.addKeywords) {
       return this.companyService.addKeywords(id, body.addKeywords, req.user);
     }
-    if (body.removeKeywords && body.removeKeywords.length > 0) {
+    if (body.removeKeywords) {
       return this.companyService.removeKeywords(
         id,
         body.removeKeywords,
         req.user,
       );
     }
-    return this.companyService.updateKeywords(
-      id,
-      body.keywords || [],
-      req.user,
-    );
+    return this.companyService.updateKeywords(id, body.keywords!, req.user);
   }
 
   @Get(':id/drivers')

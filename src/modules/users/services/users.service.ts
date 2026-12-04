@@ -36,16 +36,22 @@ export class UsersService implements OnApplicationBootstrap {
     });
 
     if (!superAdmin) {
-      this.logger.log(
-        'Super Admin not found. Seeding from environment variables...',
-      );
-      const email =
-        this.configService.get<string>('SUPER_ADMIN_EMAIL') ||
-        'superadmin@example.com';
-      const phoneNumber =
-        this.configService.get<string>('SUPER_ADMIN_PHONE') || '01700000000';
-      const password =
-        this.configService.get<string>('SUPER_ADMIN_PASSWORD') || 'password123';
+      const email = this.configService.get<string>('SUPER_ADMIN_EMAIL')?.trim();
+      const phoneNumber = this.configService
+        .get<string>('SUPER_ADMIN_PHONE')
+        ?.trim();
+      const password = this.configService.get<string>('SUPER_ADMIN_PASSWORD');
+      if (!email || !phoneNumber || !password) {
+        this.logger.warn(
+          'Super admin bootstrap skipped because credentials were not configured.',
+        );
+        return;
+      }
+      if (password.trim().length < 12 || password === 'SuperAdmin@Secure2026!') {
+        throw new Error(
+          'Configure a private super admin password of at least 12 characters.',
+        );
+      }
 
       const hashedPassword = await argon2.hash(password, {
         type: argon2.argon2id,
@@ -62,18 +68,7 @@ export class UsersService implements OnApplicationBootstrap {
           roles: [Role.SUPER_ADMIN],
         },
       });
-      this.logger.log(
-        `Super Admin created successfully with phone: ${phoneNumber}`,
-      );
-      this.logger.log('--- EXAMPLE LOGIN ROUTE ---');
-      this.logger.log(
-        `curl -X POST http://localhost:3000/api/v1/auth/signin \\`,
-      );
-      this.logger.log(`  -H "Content-Type: application/json" \\`);
-      this.logger.log(
-        `  -d '{"phoneNumber": "${phoneNumber}", "password": "${password}"}'`,
-      );
-      this.logger.log('---------------------------');
+      this.logger.log('Super admin created successfully.');
     } else {
       this.logger.log('Super Admin already exists.');
     }

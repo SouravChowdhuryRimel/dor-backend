@@ -379,7 +379,7 @@ export class ProductService {
       reqUser && reqUser.roles && reqUser.roles.includes('PARTY');
     const partyId = hasPartyRole ? reqUser.sub : null;
 
-    const includeQuery: any = {
+    const includeQuery: Prisma.ProductInclude = {
       category: true,
       subCategory: true,
       company: {
@@ -420,7 +420,10 @@ export class ProductService {
           where: { partyId: reqUser.sub },
           select: { companyId: true },
         });
-        if (party && party.companyId && party.companyId !== product.companyId) {
+        if (
+          party?.companyId !== product.companyId &&
+          !(product.company.isVerified && product.company.status === 'APPROVED')
+        ) {
           throw new ForbiddenException(
             `You do not have permission to access this product`,
           );
@@ -1193,17 +1196,14 @@ export class ProductService {
     query?: GetProductsQueryDto,
     reqUser?: any,
   ) {
+    let publicCatalogOnly = !reqUser;
     if (reqUser && reqUser.roles) {
       if (reqUser.roles.includes('PARTY')) {
         const party = await this.prisma.party.findUnique({
           where: { partyId: reqUser.sub },
           select: { companyId: true },
         });
-        if (!party || party.companyId !== companyId) {
-          throw new ForbiddenException(
-            `You do not have permission to access products of this company`,
-          );
-        }
+        publicCatalogOnly = party?.companyId !== companyId;
       } else if (
         reqUser.roles.includes('ADMIN') &&
         !reqUser.roles.includes('SUPER_ADMIN')
@@ -1229,6 +1229,10 @@ export class ProductService {
     const skip = (page - 1) * limit;
 
     const where: any = { companyId };
+    if (publicCatalogOnly) {
+      where.company = { isVerified: true, status: 'APPROVED' };
+    }
+
 
     if (query?.search) {
       where.productName = {
@@ -1255,7 +1259,6 @@ export class ProductService {
       }
     }
 
-    const orderBy: any = {};
     const allowedSortFields = [
       'defaultPrice',
       'productName',
@@ -1267,7 +1270,7 @@ export class ProductService {
         ? query.sortBy
         : 'defaultPrice';
     const sortOrder = query?.sortOrder === 'desc' ? 'desc' : 'asc';
-    orderBy[sortBy] = sortOrder;
+    const orderBy = [{ [sortBy]: sortOrder }, { productId: 'asc' as const }];
 
     const hasPartyRole =
       reqUser && reqUser.roles && reqUser.roles.includes('PARTY');

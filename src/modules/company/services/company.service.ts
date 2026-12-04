@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from 'src/core/database/database.service';
 import { Role } from '../../../common/constants/role.enum';
+import { ApproveCompanyDto } from '../dto/approve-company.dto';
 import { CreateCompanyDto } from '../dto/create-company.dto';
 import { UpdateCompanyDto } from '../dto/update-company.dto';
 import { GetCompaniesQueryDto } from '../dto/get-companies-query.dto';
@@ -37,6 +38,8 @@ const companyDetailsSelect = {
   companyDocument: true,
   companyImage: true,
   keywords: true,
+  companyType: true,
+  priority: true,
   categoryId: true,
   createdAt: true,
   updatedAt: true,
@@ -228,6 +231,9 @@ export class CompanyService {
       }
     }
 
+    if (query?.companyType) where.companyType = query.companyType;
+    if (query?.priority) where.priority = query.priority;
+
     const [total, data] = await Promise.all([
       this.prisma.company.count({ where }),
       this.prisma.company.findMany({
@@ -242,7 +248,7 @@ export class CompanyService {
     return createPaginatedResponse(data, total, page, limit);
   }
 
-  async approve(companyId: string, adminId: string, reqUser?: any) {
+  async approve(companyId: string, adminId: string, reqUser?: any, approval?: ApproveCompanyDto) {
     const company = await this.prisma.company.findUnique({
       where: { companyId },
     });
@@ -273,6 +279,8 @@ export class CompanyService {
         status: CompanyStatus.APPROVED,
         adminId: adminId,
         isVerified: true,
+        companyType: approval?.companyType,
+        priority: approval?.priority,
       },
       select: {
         companyId: true,
@@ -280,6 +288,8 @@ export class CompanyService {
         status: true,
         adminId: true,
         isVerified: true,
+        companyType: true,
+        priority: true,
       },
     });
 
@@ -340,6 +350,9 @@ export class CompanyService {
       }
     }
 
+    if (query?.companyType) where.companyType = query.companyType;
+    if (query?.priority) where.priority = query.priority;
+
     const [total, data] = await Promise.all([
       this.prisma.company.count({ where }),
       this.prisma.company.findMany({
@@ -352,6 +365,28 @@ export class CompanyService {
     ]);
 
     return createPaginatedResponse(data, total, page, limit);
+  }
+
+  async findPublicProfile(companyId: string) {
+    const company = await this.prisma.company.findUnique({
+      where: { companyId, isVerified: true, status: CompanyStatus.APPROVED },
+      select: {
+        companyId: true,
+        companyName: true,
+        ownerName: true,
+        district: true,
+        upozela: true,
+        address: true,
+        companyImage: true,
+        companyType: true,
+        priority: true,
+        keywords: true,
+        categoryId: true,
+        category: companyDetailsSelect.category,
+      },
+    });
+    if (!company) throw new NotFoundException('Company not found');
+    return company;
   }
 
   async findOne(id: string) {
@@ -369,6 +404,10 @@ export class CompanyService {
     });
     if (!company) throw new NotFoundException('Company not found');
 
+    if (updateCompanyDto.keywords !== undefined) {
+      await this.assertCanEditKeywords(company, reqUser);
+    }
+
     if (updateCompanyDto.keywords && updateCompanyDto.keywords.length > 0) {
       updateCompanyDto.keywords = await this.validateKeywordsAgainstMasterList(
         updateCompanyDto.keywords,
@@ -381,13 +420,7 @@ export class CompanyService {
       select: companyDetailsSelect,
     });
 
-    await this.activityLogService.log({
-      actorType: reqUser?.roles?.[0] || 'COMPANY',
-      actorId: reqUser?.sub || id,
-      action: 'UPDATE_COMPANY',
-      description: `Updated company: ${updatedCompany.companyName}`,
-      companyId: id,
-    });
+    await this.logCompanyUpdate(updatedCompany, reqUser);
 
     if (updateCompanyDto.status && updateCompanyDto.status !== company.status) {
       if (
@@ -499,31 +532,14 @@ export class CompanyService {
   }
 
   async updateKeywords(companyId: string, keywords: string[], reqUser?: any) {
-    const company = await this.prisma.company.findUnique({
-      where: { companyId },
-    });
-    if (!company) throw new NotFoundException('Company not found');
-
-    const cleanKeywords =
-      await this.validateKeywordsAgainstMasterList(keywords);
-
-    return this.update(companyId, { keywords: cleanKeywords }, reqUser);
+    return this.update(companyId, { keywords }, reqUser);
   }
 
   async addKeywords(companyId: string, newKeywords: string[], reqUser?: any) {
-    const company = await this.prisma.company.findUnique({
-      where: { companyId },
-    });
-    if (!company) throw new NotFoundException('Company not found');
-
-    const validatedNewKeywords =
-      await this.validateKeywordsAgainstMasterList(newKeywords);
-    const currentKeywords = company.keywords || [];
-    const combined = Array.from(
-      new Set([...currentKeywords, ...validatedNewKeywords]),
-    );
-
-    return this.update(companyId, { keywords: combined }, reqUser);
+    const validated = await this.validateKeywordsAgainstMasterList(newKeywords);
+    return this.mutateKeywords(companyId, reqUser, (keywords) => [
+      ...new Set([...keywords, ...validated]),
+    ]);
   }
 
   async removeKeywords(
@@ -531,20 +547,71 @@ export class CompanyService {
     keywordsToRemove: string[],
     reqUser?: any,
   ) {
-    const company = await this.prisma.company.findUnique({
-      where: { companyId },
+    const removal = new Set(
+      keywordsToRemove.map((keyword) => keyword.trim().toLowerCase()),
+    );
+    return this.mutateKeywords(companyId, reqUser, (keywords) =>
+      keywords.filter((keyword) => !removal.has(keyword.trim().toLowerCase())),
+    );
+  }
+
+  private async mutateKeywords(
+    companyId: string,
+    reqUser: any,
+    mutate: (keywords: string[]) => string[],
+  ) {
+    const updatedCompany = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "company_id" FROM "companies" WHERE "company_id" = ${companyId} FOR UPDATE`;
+      const company = await tx.company.findUnique({
+        where: { companyId },
+        select: { companyId: true, categoryId: true, keywords: true },
+      });
+      if (!company) throw new NotFoundException('Company not found');
+      await this.assertCanEditKeywords(company, reqUser, tx);
+      return tx.company.update({
+        where: { companyId },
+        data: { keywords: mutate(company.keywords) },
+        select: companyDetailsSelect,
+      });
     });
-    if (!company) throw new NotFoundException('Company not found');
 
-    const currentKeywords = company.keywords || [];
-    const toRemoveSet = new Set(
-      keywordsToRemove.map((k) => k.trim().toLowerCase()),
-    );
-    const filtered = currentKeywords.filter(
-      (k) => !toRemoveSet.has(k.trim().toLowerCase()),
-    );
+    await this.logCompanyUpdate(updatedCompany, reqUser);
+    return updatedCompany;
+  }
 
-    return this.update(companyId, { keywords: filtered }, reqUser);
+  private async assertCanEditKeywords(
+    company: { companyId: string; categoryId: string },
+    reqUser?: any,
+    db: Prisma.TransactionClient = this.prisma,
+  ) {
+    const roles = reqUser?.roles ?? [];
+    if (!reqUser || roles.includes(Role.SUPER_ADMIN)) return;
+    if (roles.includes(Role.VENDOR) && reqUser.sub === company.companyId) return;
+    if (roles.includes(Role.ADMIN)) {
+      const assignment = await db.adminCategory.findUnique({
+        where: {
+          userId_categoryId: {
+            userId: reqUser.sub,
+            categoryId: company.categoryId,
+          },
+        },
+      });
+      if (assignment) return;
+    }
+    throw new ForbiddenException("You cannot edit this company's keywords.");
+  }
+
+  private async logCompanyUpdate(
+    company: { companyId: string; companyName: string },
+    reqUser?: any,
+  ) {
+    await this.activityLogService.log({
+      actorType: reqUser?.roles?.[0] || 'COMPANY',
+      actorId: reqUser?.sub || company.companyId,
+      action: 'UPDATE_COMPANY',
+      description: `Updated company: ${company.companyName}`,
+      companyId: company.companyId,
+    });
   }
 
   private async validateKeywordsAgainstMasterList(

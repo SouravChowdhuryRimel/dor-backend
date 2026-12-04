@@ -695,7 +695,11 @@ export class DeliveryService {
     if (updated.orderId) {
       await this.prisma.order.update({
         where: { orderId: updated.orderId },
-        data: { status: 'DELIVERED' },
+        data: {
+          status: 'DELIVERED',
+          deliveredAt:
+            order?.status === 'DELIVERED' ? undefined : updated.endDeliveryTime,
+        },
       });
     }
 

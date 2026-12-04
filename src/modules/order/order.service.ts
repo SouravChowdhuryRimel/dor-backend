@@ -656,6 +656,11 @@ export class OrderService {
       where: { orderId: id },
       data: {
         ...orderUpdateData,
+        deliveredAt:
+          updateOrderDto.status === OrderStatus.DELIVERED &&
+          order.status !== OrderStatus.DELIVERED
+            ? new Date()
+            : undefined,
         status: updateOrderDto.status
           ? (updateOrderDto.status as OrderStatus)
           : undefined,

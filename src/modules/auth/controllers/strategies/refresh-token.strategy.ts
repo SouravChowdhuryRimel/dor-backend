@@ -18,13 +18,8 @@ export class RefreshTokenStrategy extends PassportStrategy(
       ]),
       secretOrKeyProvider: (req: Request, rawJwtToken: string, done: any) => {
         const refreshSecret =
-          configService.get<string>('JWT_REFRESH_SECRET') ||
-          process.env.JWT_REFRESH_SECRET ||
-          'fallback_refresh_secret';
-        const accessSecret =
-          configService.get<string>('JWT_SECRET') ||
-          process.env.JWT_SECRET ||
-          'fallback_secret';
+          configService.getOrThrow<string>('JWT_REFRESH_SECRET');
+        const accessSecret = configService.getOrThrow<string>('JWT_SECRET');
 
         try {
           const payload = JSON.parse(

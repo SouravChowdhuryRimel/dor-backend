@@ -1,3 +1,5 @@
+import { PrismaService } from 'src/core/database/database.service';
+import { checkPartyInquiryCooldown } from '../inquiry/inquiry-cooldown';
 import {
   WebSocketGateway,
   WebSocketServer,
@@ -26,6 +28,7 @@ export class NotificationGateway
   constructor(
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly prisma: PrismaService,
   ) {}
 
   async handleConnection(client: Socket) {
@@ -46,11 +49,14 @@ export class NotificationGateway
 
       // 2. Verify token
       const secret =
-        this.configService.get<string>('JWT_SECRET') || 'fallback_secret';
+        this.configService.getOrThrow<string>('JWT_SECRET');
       const payload = await this.jwtService.verifyAsync(token, { secret });
 
       // 3. Join rooms based on roles
       if (payload && payload.sub) {
+        if (payload.roles?.includes(Role.PARTY)) {
+          await checkPartyInquiryCooldown(this.prisma, payload.sub);
+        }
         const actorId = payload.sub;
         // Always join primary user room so direct user notifications are received
         await client.join(`user_${actorId}`);

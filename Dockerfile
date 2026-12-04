@@ -25,7 +25,7 @@ COPY . .
 RUN npm run build
 
 # Remove development dependencies
-RUN npm prune --production
+RUN npm prune --omit=dev && ./node_modules/.bin/prisma --version
 
 # Stage 2: Runtime
 FROM node:22-slim

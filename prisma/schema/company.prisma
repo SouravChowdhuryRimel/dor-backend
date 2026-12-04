@@ -11,6 +11,8 @@ model Company {
   longitude       Float?
   address         String
   status          CompanyStatus   @default(PENDING)
+  companyType     CompanyType?    @map("company_type")
+  priority        CompanyPriority?
   isVerified      Boolean         @default(false) @map("is_verified")
   incomeTax       String?         @map("income_tax")
   companyDocument String[]        @map("company_document")

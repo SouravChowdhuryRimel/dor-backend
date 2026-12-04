@@ -7,6 +7,7 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-$(pwd)}"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
 IMAGE_NAME="${BACKEND_IMAGE:-ghcr.io/souravchowdhuryrimel/dor-backend:latest}"
+export BACKEND_IMAGE="$IMAGE_NAME"
 PORT="${PORT:-3000}"
 
 echo "=========================================================="
@@ -31,7 +32,11 @@ echo "📥 [1/5] Pulling latest container image..."
 docker pull "$IMAGE_NAME"
 
 echo "🔄 [2/5] Running database migrations..."
-docker compose -f "$COMPOSE_FILE" run --rm --no-deps backend npx prisma migrate deploy || echo "⚠️ Migration completed with warning/no-op."
+docker compose -f "$COMPOSE_FILE" up -d --no-recreate --wait postgres
+if ! docker compose -f "$COMPOSE_FILE" run --rm --no-deps backend ./node_modules/.bin/prisma migrate deploy; then
+    echo "❌ Database migration failed. Deployment stopped."
+    exit 1
+fi
 
 echo "⚡ [3/5] Starting application containers..."
 docker compose -f "$COMPOSE_FILE" up -d --remove-orphans

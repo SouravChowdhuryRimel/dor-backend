@@ -1,3 +1,4 @@
+import { checkInquiryCooldown, checkPartyInquiryCooldown } from '../../inquiry/inquiry-cooldown';
 import {
   Injectable,
   UnauthorizedException,
@@ -289,6 +290,8 @@ export class AuthService {
             'ফোন নম্বর অথবা পাসওয়ার্ড সঠিক নয়।',
           );
 
+        checkInquiryCooldown(party);
+
         if (incomingFcmToken) {
           await this.prisma.party.update({
             where: { partyId: party.partyId },
@@ -501,6 +504,8 @@ export class AuthService {
       if (!passwordMatches)
         throw new UnauthorizedException('ফোন নম্বর অথবা পাসওয়ার্ড সঠিক নয়।');
 
+      checkInquiryCooldown(party);
+
       if (incomingFcmToken) {
         await this.prisma.party.update({
           where: { partyId: party.partyId },
@@ -557,102 +562,45 @@ export class AuthService {
       forgotPasswordDto.email,
     );
 
-    let otp = '';
+    if (account && this.configService.get<string>('SMTP_HOST')) {
+      const redis = this.redisService.getClient();
 
-    // Always return the same message to avoid email-account enumeration.
-    if (account) {
-      otp = randomInt(100000, 1000000).toString();
-      const ttlSeconds = 15 * 60;
-
-      await this.redisService.setJson(
-        `password-reset:${otp}`,
-        account,
-        ttlSeconds,
-      );
-
-      try {
-        await this.sendPasswordResetEmail(account.email, otp);
-      } catch (error) {
-        this.logger.error(
-          `Failed to send password-reset email: ${error.message}`,
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const otp = randomInt(100000, 1000000).toString();
+        const key = `password-reset:email-otp:${otp}`;
+        const saved = await redis.set(
+          key,
+          JSON.stringify(account),
+          'EX',
+          15 * 60,
+          'NX',
         );
-        // Do not throw the error if SMTP is not configured or in non-production environments
-        const isProd =
-          this.configService.get<string>('NODE_ENV') === 'production';
-        const hasSmtp = !!this.configService.get<string>('SMTP_HOST');
-        if (isProd && hasSmtp) {
-          throw error;
+        if (!saved) continue;
+
+        try {
+          await this.sendPasswordResetEmail(account.email, otp);
+        } catch {
+          await redis.del(key);
+          this.logger.error('Failed to send password reset email.');
         }
+        break;
       }
     }
 
-    const response: any = {
+    return {
       message:
         'যদি এই ইমেইল দিয়ে কোনো অ্যাকাউন্ট থেকে থাকে, তবে একটি ৬-সংখ্যার পাসওয়ার্ড রিসেট ওটিপি পাঠানো হয়েছে।',
     };
-
-    const isProd = this.configService.get<string>('NODE_ENV') === 'production';
-    const hasSmtp = !!this.configService.get<string>('SMTP_HOST');
-    if (account && (!isProd || !hasSmtp)) {
-      response.otp = otp;
-    }
-
-    return response;
   }
 
   async resetPassword(resetPasswordDto: ResetPasswordDto) {
     const { otp, password } = resetPasswordDto;
-    if (!otp) {
-      throw new BadRequestException('ওটিপি (OTP) কোড প্রদান করা আবশ্যক।');
-    }
-
-    let account: PasswordResetAccount | null = null;
-    const key = `password-reset:${otp}`;
-
-    // 1. Try to find the OTP in Redis first
-    account = await this.redisService.getJson<PasswordResetAccount>(key);
-
-    if (account) {
-      // Consume the OTP before updating the password so it cannot be reused.
-      await this.redisService.del(key);
-    } else {
-      // 2. Fallback to JWT verification if needed
-      try {
-        let payload: any = null;
-        try {
-          payload = await this.jwtService.verifyAsync(otp, {
-            secret: this.configService.get<string>('JWT_SECRET'),
-          });
-        } catch (accessErr) {
-          payload = await this.jwtService.verifyAsync(otp, {
-            secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
-          });
-        }
-
-        if (payload && payload.sub) {
-          const roles = payload.roles || [];
-          let accountType: 'user' | 'company' | 'party' | 'driver' = 'user';
-
-          if (roles.includes(Role.VENDOR)) {
-            accountType = 'company';
-          } else if (roles.includes(Role.PARTY)) {
-            accountType = 'party';
-          } else if (roles.includes(Role.DRIVER)) {
-            accountType = 'driver';
-          }
-
-          account = {
-            id: payload.sub,
-            email: payload.email || '',
-            accountType,
-          };
-        }
-      } catch (jwtError) {
-        this.logger.error(
-          `Failed to verify password-reset OTP: ${jwtError.message}`,
-        );
-      }
-    }
+    const resetData = /^[0-9]{6}$/.test(otp)
+      ? await this.redisService.getClient().getdel(`password-reset:email-otp:${otp}`)
+      : null;
+    const account: PasswordResetAccount | null = resetData
+      ? JSON.parse(resetData)
+      : null;
 
     if (!account) {
       throw new BadRequestException(
@@ -982,6 +930,7 @@ export class AuthService {
       // 3. Check Party table
       const party = await this.partyService.findOne(userId).catch(() => null);
       if (party) {
+        await checkPartyInquiryCooldown(this.prisma, userId);
         const tokens = await this.getTokens(party.partyId, party.phoneNumber, [
           Role.PARTY,
         ]);

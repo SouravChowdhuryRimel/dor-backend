@@ -80,7 +80,35 @@ export function validate(config: Record<string, unknown>) {
   });
 
   if (errors.length > 0) {
-    throw new Error(errors.toString());
+    const invalidFields = errors.map((error) => error.property).join(', ');
+    throw new Error(`Invalid environment configuration: ${invalidFields}`);
   }
+  const { JWT_SECRET, JWT_REFRESH_SECRET, NODE_ENV } = validatedConfig;
+  const knownDefaults = new Set([
+    'fallback_secret',
+    'fallback_refresh_secret',
+    'super-secret-key',
+    'refresh-secret-key',
+    'super_secret_jwt_key_replace_in_production',
+    'super_secret_refresh_jwt_key_replace_in_production',
+  ]);
+  const tokenSecrets = [JWT_SECRET, JWT_REFRESH_SECRET];
+  if (
+    tokenSecrets.some(
+      (secret) => knownDefaults.has(secret.trim()) || !secret.trim(),
+    )
+  ) {
+    throw new Error('Configure private JWT signing secrets.');
+  }
+  if (
+    NODE_ENV === Environment.Production &&
+    (JWT_SECRET === JWT_REFRESH_SECRET ||
+      tokenSecrets.some((secret) => secret.trim().length < 32))
+  ) {
+    throw new Error(
+      'Production requires distinct JWT signing secrets of at least 32 characters.',
+    );
+  }
+
   return validatedConfig;
 }

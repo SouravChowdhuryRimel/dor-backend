@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty, IsString, MinLength } from 'class-validator';
+import { IsNotEmpty, IsString, Matches, MinLength } from 'class-validator';
 
 export class ResetPasswordDto {
   @ApiProperty({
@@ -7,7 +7,7 @@ export class ResetPasswordDto {
     example: '123456',
   })
   @IsString()
-  @IsNotEmpty()
+  @Matches(/^[0-9]{6}$/)
   otp: string;
 
   @ApiProperty({

@@ -15,8 +15,10 @@ model Order {
   complaints  Complaint[]
   status      OrderStatus @default(PENDING)
 
+  deliveredAt DateTime? @map("delivered_at")
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  @@index([partyId, deliveredAt])
   @@map("orders")
 }

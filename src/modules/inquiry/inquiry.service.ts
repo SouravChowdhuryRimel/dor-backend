@@ -11,13 +11,19 @@ import { GetInquiriesQueryDto } from './dto/get-inquiries-query.dto';
 import { CreateInquiryResponseDto } from './dto/create-inquiry-response.dto';
 import { createPaginatedResponse } from '../../shared/pagination/pagination.util';
 import { NotificationService } from '../notification/notification.service';
-import { InquiryStatus, CompanyStatus } from '@prisma/client';
+import { NotificationGateway } from '../notification/notification.gateway';
+import { InquiryStatus, CompanyStatus, OrderStatus, Prisma } from '@prisma/client';
+import { checkInquiryCooldown, inquiryCooldownError } from './inquiry-cooldown';
+
+const INQUIRY_LIMIT = 5;
+const COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class InquiryService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationService: NotificationService,
+    private readonly notificationGateway: NotificationGateway,
   ) {}
 
   async create(partyId: string, createInquiryDto: CreateInquiryDto) {
@@ -55,41 +61,100 @@ export class InquiryService {
           )
         : [];
 
-    // 1. Create Inquiry
-    const inquiry = await this.prisma.inquiry.create({
-      data: {
-        title: createInquiryDto.title,
-        productName: createInquiryDto.productName || null,
-        description: createInquiryDto.description,
-        quantity: createInquiryDto.quantity || null,
-        deadline: deadlineDate,
-        imageUrls: createInquiryDto.imageUrls || [],
-        keywords: inquiryKeywords,
-        partyId,
-        categoryId,
-        status: InquiryStatus.OPEN,
-      },
-      include: {
-        category: {
-          select: {
-            categoryId: true,
-            categoryName: true,
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Serialize inquiry submissions for the same party.
+      await tx.$queryRaw`SELECT "party_id" FROM "parties" WHERE "party_id" = ${partyId} FOR UPDATE`;
+      const currentParty = await tx.party.findUniqueOrThrow({
+        where: { partyId },
+        select: {
+          isVerified: true,
+          inquiryBlockedUntil: true,
+          inquiryCount: true,
+          inquiryCountSince: true,
+        },
+      });
+      checkInquiryCooldown(currentParty);
+
+      let blockedUntil: Date | undefined;
+      if (!currentParty.isVerified) {
+        const lastPurchase = await tx.order.findFirst({
+          where: {
+            partyId,
+            status: OrderStatus.DELIVERED,
+            deliveredAt: { not: null },
+          },
+          orderBy: { deliveredAt: 'desc' },
+          select: { deliveredAt: true },
+        });
+        const cutoff = Math.max(
+          currentParty.inquiryBlockedUntil?.getTime() ?? 0,
+          lastPurchase?.deliveredAt?.getTime() ?? 0,
+        );
+        const inquiryCount =
+          cutoff > (currentParty.inquiryCountSince?.getTime() ?? 0)
+            ? 0
+            : currentParty.inquiryCount;
+        blockedUntil =
+          inquiryCount >= INQUIRY_LIMIT - 1
+            ? new Date(Date.now() + COOLDOWN_MS)
+            : undefined;
+        await tx.party.update({
+          where: { partyId },
+          data: {
+            inquiryCount: Math.min(inquiryCount + 1, INQUIRY_LIMIT),
+            inquiryCountSince: cutoff ? new Date(cutoff) : null,
+            inquiryBlockedUntil: blockedUntil,
+          },
+        });
+        if (inquiryCount >= INQUIRY_LIMIT && blockedUntil) {
+          return { blockedUntil };
+        }
+      }
+
+      const inquiry = await tx.inquiry.create({
+        data: {
+          title: createInquiryDto.title,
+          productName: createInquiryDto.productName || null,
+          description: createInquiryDto.description,
+          quantity: createInquiryDto.quantity || null,
+          deadline: deadlineDate,
+          imageUrls: createInquiryDto.imageUrls || [],
+          keywords: inquiryKeywords,
+          partyId,
+          categoryId,
+          status: InquiryStatus.OPEN,
+        },
+        include: {
+          category: {
+            select: {
+              categoryId: true,
+              categoryName: true,
+            },
+          },
+          party: {
+            select: {
+              partyId: true,
+              partyName: true,
+              businessName: true,
+              phoneNumber: true,
+              email: true,
+              district: true,
+              upozela: true,
+              address: true,
+            },
           },
         },
-        party: {
-          select: {
-            partyId: true,
-            partyName: true,
-            businessName: true,
-            phoneNumber: true,
-            email: true,
-            district: true,
-            upozela: true,
-            address: true,
-          },
-        },
-      },
+      });
+      return { inquiry, blockedUntil };
     });
+
+    if (result.blockedUntil) {
+      this.notificationGateway.server
+        ?.in(`user_${partyId}`)
+        .disconnectSockets(true);
+    }
+    if (!result.inquiry) throw inquiryCooldownError(result.blockedUntil);
+    const inquiry = result.inquiry;
 
     // 2. Find matching companies: ONLY companies that use these keywords
     let targetCompanies: { companyId: string; companyName: string }[] = [];
@@ -220,6 +285,8 @@ export class InquiryService {
           select: {
             companyId: true,
             companyName: true,
+            companyType: true,
+            priority: true,
             ownerName: true,
             phoneNumber: true,
             email: true,
@@ -310,7 +377,7 @@ export class InquiryService {
   }
 
   async findAll(query?: GetInquiriesQueryDto, userId?: string, role?: string) {
-    const where: any = {};
+    const where: Prisma.InquiryWhereInput = {};
     if (query?.partyId) {
       where.partyId = query.partyId;
     }
@@ -351,6 +418,19 @@ export class InquiryService {
       where.categoryId = query.categoryId;
     }
 
+    if (query?.companyType || query?.priority) {
+      if (role === 'PARTY') where.partyId = userId;
+      where.responses = {
+        some: {
+          ...(role === 'COMPANY' ? { companyId: userId } : {}),
+          company: {
+            companyType: query.companyType,
+            priority: query.priority,
+          },
+        },
+      };
+    }
+
     const page = query?.page || 1;
     const limit = query?.limit || 10;
     const skip = (page - 1) * limit;
@@ -381,11 +461,18 @@ export class InquiryService {
             },
           },
           responses: {
+            orderBy: [
+              { company: { priority: { sort: 'asc', nulls: 'last' } } },
+              { createdAt: 'asc' },
+              { responseId: 'asc' },
+            ],
             include: {
               company: {
                 select: {
                   companyId: true,
                   companyName: true,
+                  companyType: true,
+                  priority: true,
                   ownerName: true,
                   phoneNumber: true,
                   email: true,
@@ -471,11 +558,18 @@ export class InquiryService {
           },
         },
         responses: {
+          orderBy: [
+            { company: { priority: { sort: 'asc', nulls: 'last' } } },
+            { createdAt: 'asc' },
+            { responseId: 'asc' },
+          ],
           include: {
             company: {
               select: {
                 companyId: true,
                 companyName: true,
+                companyType: true,
+                priority: true,
                 ownerName: true,
                 phoneNumber: true,
                 email: true,

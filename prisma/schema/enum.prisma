@@ -83,3 +83,15 @@ enum InquiryStatus {
 }
 
 
+
+enum CompanyType {
+  DOMESTIC
+  FOREIGN
+  BOTH
+}
+
+enum CompanyPriority {
+  HIGH
+  MEDIUM
+  LOW
+}

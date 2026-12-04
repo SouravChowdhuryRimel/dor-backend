@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
+import { PrismaService } from 'src/core/database/database.service';
+import { Role } from 'src/common/constants/role.enum';
+import { checkPartyInquiryCooldown } from 'src/modules/inquiry/inquiry-cooldown';
 import { ConfigService } from '@nestjs/config';
 
 type JwtPayload = {
@@ -11,15 +14,20 @@ type JwtPayload = {
 
 @Injectable()
 export class AccessTokenStrategy extends PassportStrategy(Strategy, 'jwt') {
-  constructor(configService: ConfigService) {
+  constructor(
+    configService: ConfigService,
+    private readonly prisma: PrismaService,
+  ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-      secretOrKey: configService.get<string>('JWT_SECRET') || 'fallback_secret',
+      secretOrKey: configService.getOrThrow<string>('JWT_SECRET'),
     });
   }
 
-  validate(payload: JwtPayload) {
-    console.log('[AccessTokenStrategy] Validated Payload:', payload);
+  async validate(payload: JwtPayload) {
+    if (payload.roles?.includes(Role.PARTY)) {
+      await checkPartyInquiryCooldown(this.prisma, payload.sub);
+    }
     return payload;
   }
 }

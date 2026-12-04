@@ -49,6 +49,12 @@ export class GlobalExceptionFilter implements ExceptionFilter {
           : exception instanceof Error
             ? exception.name
             : 'Internal Server Error',
+      ...(message &&
+      typeof message === 'object' &&
+      'blockedUntil' in message &&
+      typeof message.blockedUntil === 'string'
+        ? { blockedUntil: message.blockedUntil }
+        : {}),
       ...(isDev && errorDetails ? { details: errorDetails } : {}),
     };
 

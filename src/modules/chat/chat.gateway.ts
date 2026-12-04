@@ -1,3 +1,5 @@
+import { PrismaService } from 'src/core/database/database.service';
+import { checkPartyInquiryCooldown } from '../inquiry/inquiry-cooldown';
 import {
   WebSocketGateway,
   WebSocketServer,
@@ -34,6 +36,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   constructor(
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly prisma: PrismaService,
     private readonly chatService: ChatService,
   ) {}
 
@@ -55,7 +58,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
       // 2. Verify token
       const secret =
-        this.configService.get<string>('JWT_SECRET') || 'fallback_secret';
+        this.configService.getOrThrow<string>('JWT_SECRET');
       const payload: {
         sub: string;
         roles: string[];
@@ -65,6 +68,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       });
 
       if (payload && payload.sub && payload.roles) {
+        if (payload.roles?.includes(Role.PARTY)) {
+          await checkPartyInquiryCooldown(this.prisma, payload.sub);
+        }
         // Save user details to socket data
         client.data = {
           userId: payload.sub,
@@ -114,6 +120,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (!sender || !sender.userId) {
         client.emit('error', { message: 'Unauthorized' });
         return;
+      }
+      if (sender.roles.includes(Role.PARTY)) {
+        await checkPartyInquiryCooldown(this.prisma, sender.userId);
       }
 
       const {
@@ -214,6 +223,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
         client.emit('error', { message: 'Unauthorized' });
         return;
       }
+      if (sender.roles.includes(Role.PARTY)) {
+        await checkPartyInquiryCooldown(this.prisma, sender.userId);
+      }
 
       const { conversationId, messageId, latitude, longitude, isStop } = body;
       if (
@@ -278,6 +290,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       if (!sender || !sender.userId) {
         client.emit('error', { message: 'Unauthorized' });
         return;
+      }
+      if (sender.roles.includes(Role.PARTY)) {
+        await checkPartyInquiryCooldown(this.prisma, sender.userId);
       }
 
       const { conversationId } = body;
